@@ -11,7 +11,7 @@ A read-only release and experiment control room built with concurrent
 
 [![CI](https://github.com/fortemate/proofgate/actions/workflows/ci.yml/badge.svg)](https://github.com/fortemate/proofgate/actions/workflows/ci.yml)
 ![Node.js](https://img.shields.io/badge/Node.js-20%2B-5FA04E)
-![Mozaik](https://img.shields.io/badge/Mozaik-4.0.5-547DE8)
+![Mozaik](https://img.shields.io/badge/Mozaik-5.0.1-547DE8)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 </div>
@@ -36,10 +36,9 @@ one of only two outcomes:
 ## Why concurrency is the point
 
 This is not a sequential pipeline presented as a group of agents. Three
-`createAgent` participants are created and joined first; a single
-`case.announced` event then starts an independent Mozaik `runLoop` on each one.
-Every loop reads its own evidence source and publishes events while the others
-remain in flight.
+agents each run an independent Mozaik loop. The controller advances inference
+and tool-call breakpoints and records lifecycle events in the local ledger.
+Every loop reads its own evidence source while the others remain in flight.
 
 ProofGate records every loop ID and reports `concurrencyObserved: true` only
 when all three distinct loops started before the first inference completed.
@@ -82,13 +81,13 @@ sequenceDiagram
     Human->>Controller: Run proof case
     Controller->>Ledger: case.announced
     par Independent Mozaik loops overlap
-        Controller->>Build: runLoop
+        Controller->>Build: advance loop
         Build->>Ledger: evidence.observed
     and
-        Controller->>Policy: runLoop
+        Controller->>Policy: advance loop
         Policy->>Ledger: evidence.observed or participant.failed
     and
-        Controller->>Experiment: runLoop
+        Controller->>Experiment: advance loop
         Experiment->>Ledger: evidence.observed
     end
     Ledger->>Attestor: validated typed evidence
@@ -182,6 +181,9 @@ data.
 
 ## Visual proof
 
+These screenshots and the video were recorded with Mozaik 4. Cloud tracing is
+not currently integrated with the Mozaik 5 implementation.
+
 | Fail closed on unsafe evidence                                                                                      | Observe all three agents in Mozaik Cloud                                                             |
 | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | ![ProofGate blocking a release candidate after an experiment guardrail fails](docs/assets/control-room-blocked.png) | ![Three ProofGate evidence agents visible in Mozaik Cloud](docs/assets/mozaik-cloud-concurrency.png) |
@@ -194,8 +196,8 @@ to verify overlap:
 
 ![ProofGate event ledger with interleaved events from three agents](docs/assets/event-ledger.png)
 
-Mozaik Cloud exposes each agent's constrained instruction, tool, and synthetic
-context for debugging:
+The earlier Mozaik 4 Cloud integration showed each agent's instruction, tool,
+and synthetic context:
 
 ![Mozaik Cloud details for the policy evidence agent](docs/assets/mozaik-cloud-agent-details.png)
 
@@ -235,20 +237,11 @@ stateDiagram-v2
 | `public/`                 | Visual Control Room and redacted event-ledger rendering                                     |
 | `test/`                   | Verdict, failure, digest, concurrency, API, and browser-security tests                      |
 
-## Mozaik Cloud observability
+## Observability
 
-Pair the working copy once:
-
-```bash
-npx @mozaik-ai/cloud-sdk pair
-```
-
-With Mozaik 4.x, framework loop events are sent to the paired Cloud project
-automatically. Run a scenario and open **Agents** in Mozaik Cloud to inspect the
-three overlapping traces.
-
-Pairing credentials remain outside the repository. Never commit a project key
-or paste one into an issue, screenshot, or demo recording.
+The event ledger is recorded locally by ProofGate around Mozaik 5's loop
+breakpoints. The Mozaik Cloud screenshots above show the earlier Mozaik 4 demo;
+Cloud integration has not been implemented for the current version.
 
 ## Public-safe boundary
 
