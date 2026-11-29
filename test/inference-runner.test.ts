@@ -1,17 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { InferenceInput } from '@mozaik-ai/core';
+import type { InferenceParams } from '@mozaik-ai/core';
 import { DeterministicEvidenceRunner } from '../src/inference-runner.js';
 
 const message = 'ProofGate MVP does not use streaming inference.';
-const runner = () =>
-  new DeterministicEvidenceRunner('authored-case-digest', {
-    build: 0,
-    policy: 0,
-    experiment: 0,
-  });
+const runner = () => new DeterministicEvidenceRunner();
 function unreadableRequest() {
   let reads = 0;
-  const request = new Proxy({} as InferenceInput, {
+  const request = new Proxy({} as InferenceParams, {
     get() {
       reads += 1;
       throw new Error('The unsupported stream must not consume its request.');
