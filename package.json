@@ -21,7 +21,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@mozaik-ai/core": "5.0.1"
+    "@mozaik-ai/core": "6.0.0"
   },
   "devDependencies": {
     "@types/node": "26.6.11",
