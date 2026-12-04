@@ -1,8 +1,12 @@
-import type {
-  Endpoint,
-  InferenceParams,
-  InferenceResult,
-  SemanticEvent,
+import {
+  FunctionCallItem,
+  FunctionCallOutputItem,
+  ModelMessageItem,
+  UserMessageItem,
+  type Endpoint,
+  type InferenceInput,
+  type InferenceOutput,
+  type SemanticEvent,
 } from '@mozaik-ai/core';
 
 import type { EvidenceDefinition, EvidenceRole } from './domain.js';
@@ -14,51 +18,53 @@ export interface EvidenceRequest {
 }
 
 export class DeterministicEvidenceRunner implements Endpoint {
-  public async infer(request: InferenceParams): Promise<InferenceResult> {
+  public readonly endpointMapper = {
+    toRequest: (input: InferenceInput) => input,
+    toResponse: (response: unknown) => response as InferenceOutput,
+  };
+
+  public async infer(request: InferenceInput): Promise<InferenceOutput> {
     const input = request.context.items.find(
-      (item) => item.type === 'user_message',
+      (item): item is UserMessageItem => item instanceof UserMessageItem,
     );
-    if (!input || input.type !== 'user_message')
-      throw new Error('Missing evidence request.');
-    const evidence = JSON.parse(input.text) as EvidenceRequest;
+    if (!input) throw new Error('Missing evidence request.');
+    const evidence = JSON.parse(input.content.text) as EvidenceRequest;
     const toolName = `inspect_${evidence.role}`;
     if (!request.tools?.some((tool) => tool.name === toolName)) {
       throw new Error('ProofGate agent has no recognized evidence tool.');
     }
     const hasToolOutput = request.context.items.some(
-      (item) => item.type === 'tool_call_result',
+      (item) => item instanceof FunctionCallOutputItem,
     );
     if (!hasToolOutput) {
       await new Promise((resolve) =>
         setTimeout(resolve, evidence.definition.delayMs),
       );
       return {
-        type: 'inference_output',
         items: [
-          {
-            type: 'tool_call',
-            requestId: `proof-${evidence.role}-${evidence.caseDigest.slice(0, 12)}`,
-            toolName,
-            toolArguments: JSON.stringify(evidence),
-          },
+          FunctionCallItem.rehydrate({
+            callId: `proof-${evidence.role}-${evidence.caseDigest.slice(0, 12)}`,
+            name: toolName,
+            args: JSON.stringify(evidence),
+          }),
         ],
-        rawResponse: { mode: 'deterministic', phase: 'tool-call' },
+        tokenUsage: undefined,
+        rowResponse: { mode: 'deterministic', phase: 'tool-call' },
       };
     }
     return {
-      type: 'inference_output',
       items: [
-        {
-          type: 'model_message',
+        ModelMessageItem.rehydrate({
           text: `${evidence.role} evidence inspection completed; deterministic attestation remains authoritative.`,
-        },
+        }),
       ],
-      rawResponse: { mode: 'deterministic', phase: 'answer' },
+      tokenUsage: undefined,
+      rowResponse: { mode: 'deterministic', phase: 'answer' },
     };
   }
 
   public async *stream(
-    _request: InferenceParams,
+    _request: InferenceInput,
   ): AsyncGenerator<SemanticEvent> {
     throw new Error('ProofGate MVP does not use streaming inference.');
   }

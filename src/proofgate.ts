@@ -1,10 +1,11 @@
 import {
-  initAgentModule,
-  resolveAgentModule,
-  type Agent,
-  type Loop,
-  type Context,
-  type ToolDefinition,
+  FunctionCallItem,
+  FunctionCallOutputItem,
+  ModelContext,
+  ModelMessageItem,
+  UserMessageItem,
+  createAgent,
+  type Tool,
 } from '@mozaik-ai/core';
 import {
   attest,
@@ -23,60 +24,16 @@ import {
 } from './inference-runner.js';
 
 const model = 'proofgate-deterministic-v1';
-const agents = new Map<string, Agent>();
-const loops = new Map<string, Loop>();
-initAgentModule({
-  agentRepository: {
-    async save(agent) {
-      agents.set(agent.id, agent);
-    },
-    async exists(id) {
-      return agents.has(id);
-    },
-    async findById(id) {
-      return agents.get(id);
-    },
-    async findAll() {
-      return [...agents.values()];
-    },
-  },
-  loopRepository: {
-    async save(loop) {
-      loops.set(loop.id, loop);
-    },
-    async findById(id) {
-      return loops.get(id);
-    },
-  },
-  inferenceRunnerConfig: {
-    supportedModels: [
-      {
-        endpoint: new DeterministicEvidenceRunner(),
-        specification: {
-          name: model,
-          provider: 'proofgate',
-          supportsReasoningEffort: false,
-          supportedReasoningEfforts: [],
-          supportsStreaming: false,
-          contextWindowSize: 4096,
-          supportedContextItemTypes: [
-            'user_message',
-            'tool_call',
-            'tool_call_result',
-          ],
-          maxOutputTokens: 1024,
-          supportsFunctionCalling: true,
-          supportsStructuredOutput: false,
-        },
-      },
-    ],
-  },
-});
-const mozaik = resolveAgentModule();
+const endpoint = new DeterministicEvidenceRunner();
 
-for (const role of evidenceRoles) {
-  mozaik.registerTool(`inspect_${role}`, {
-    invoke: (args) => {
+function createEvidenceTool(role: EvidenceRole): Tool {
+  return {
+    type: 'function',
+    name: `inspect_${role}`,
+    description: `Read synthetic ${role} evidence for the current proof case.`,
+    strict: true,
+    parameters: { type: 'object', properties: {}, additionalProperties: true },
+    invoke: async (args) => {
       const { caseDigest, definition } = args as unknown as EvidenceRequest;
       if (args.role !== role || typeof caseDigest !== 'string' || !definition)
         throw new Error('invalid evidence request');
@@ -91,15 +48,6 @@ for (const role of evidenceRoles) {
         source: 'synthetic-fixture',
       } satisfies EvidenceObservation;
     },
-  });
-}
-
-function toolDefinition(role: EvidenceRole): ToolDefinition {
-  return {
-    name: `inspect_${role}`,
-    description: `Read synthetic ${role} evidence for the current proof case.`,
-    strict: true,
-    parameters: { type: 'object', properties: {}, additionalProperties: true },
   };
 }
 
@@ -128,97 +76,72 @@ export async function runProofGate(
   record('case.announced', 'controller');
 
   const runRole = async (role: EvidenceRole): Promise<void> => {
-    let agentId: string | undefined;
-    let loopId: string | undefined;
     try {
-      const tool = toolDefinition(role);
-      const agent = await mozaik.createAgent({
+      const tool = createEvidenceTool(role);
+      createAgent({
         name: `${role} evidence agent`,
+        capabilities: [],
         instruction:
           'Read exactly one synthetic evidence source. Never change infrastructure or decide the gate.',
         tools: [tool],
+        handlers: [],
       });
-      agentId = agent.id;
-      const loop = await mozaik.createLoop({
-        agentId: agent.id,
-        goal: `Inspect ${role} evidence for case ${caseDigest}.`,
-      });
-      loopId = loop.id;
+      const loopId = crypto.randomUUID();
       if (finished) return;
-      loopIds[role] = loop.id;
+      loopIds[role] = loopId;
       const request: EvidenceRequest = {
         role,
         caseDigest,
         definition: proofCase.evidence[role],
       };
-      const context: Context = {
-        items: [{ type: 'user_message', text: JSON.stringify(request) }],
-      };
+      let context = ModelContext.create().addContextItem(
+        UserMessageItem.create(JSON.stringify(request)),
+      );
       const infer = async () => {
-        await mozaik.setBreakpoint({
-          loopId: loop.id,
-          instruction: {
-            type: 'inference',
-            parameters: { model, context, tools: [tool] },
-          },
+        if (finished) return undefined;
+        record('inference.started', role, loopId);
+        const result = await endpoint.infer({
+          model,
+          context,
+          tools: [tool],
         });
         if (finished) return undefined;
-        record('inference.started', role, loop.id);
-        await mozaik.advanceLoop({ loopId: loop.id });
-        if (finished) return undefined;
-        record('inference.completed', role, loop.id);
-        const current = await mozaik.getLoop(loop.id);
-        const instruction = current.completedInstructions.at(-1);
-        if (instruction?.type !== 'inference' || !instruction.result)
-          throw new Error('missing inference result');
-        return instruction.result;
+        record('inference.completed', role, loopId);
+        return result;
       };
       const first = await infer();
       if (!first || finished) return;
-      const call = first.items.find((item) => item.type === 'tool_call');
-      if (!call || call.type !== 'tool_call' || call.toolName !== tool.name)
+      const call = first.items.find(
+        (item): item is FunctionCallItem => item instanceof FunctionCallItem,
+      );
+      if (!call || call.name !== tool.name)
         throw new Error('missing evidence tool call');
-      await mozaik.setBreakpoint({
-        loopId: loop.id,
-        instruction: {
-          type: 'tool_call',
-          parameters: {
-            toolName: call.toolName,
-            toolArguments: call.toolArguments,
-          },
-        },
-      });
+      let toolResult: unknown;
+      try {
+        toolResult = await tool.invoke(JSON.parse(call.args));
+      } catch {
+        throw new Error('evidence tool failed');
+      }
       if (finished) return;
-      await mozaik.advanceLoop({ loopId: loop.id });
-      if (finished) return;
-      const current = await mozaik.getLoop(loop.id);
-      const instruction = current.completedInstructions.at(-1);
-      if (instruction?.type !== 'tool_call' || !instruction.result)
-        throw new Error('missing evidence tool result');
-      record('function_call.completed', role, loop.id);
+      record('function_call.completed', role, loopId);
+      const serializedResult = JSON.stringify(toolResult);
       const observation = parseEvidenceObservation(
-        instruction.result.result,
+        serializedResult,
         role,
         caseDigest,
       );
       observations.set(role, observation);
-      record('evidence.observed', role, loop.id);
-      context.items.push(call, {
-        type: 'tool_call_result',
-        requestId: call.requestId,
-        result: { type: 'input_text', text: instruction.result.result },
-      });
+      record('evidence.observed', role, loopId);
+      context = context.addContextItems([
+        call,
+        FunctionCallOutputItem.create(call.callId, serializedResult),
+      ]);
       const answer = await infer();
       if (!answer || finished) return;
-      if (!answer.items.some((item) => item.type === 'model_message'))
+      if (!answer.items.some((item) => item instanceof ModelMessageItem))
         throw new Error('missing model answer');
-      await mozaik.endLoop({
-        loopId: loop.id,
-        message: 'Evidence inspection completed.',
-      });
-      if (finished) return;
       completions.add(role);
-      record('participant.completed', role, loop.id);
+      record('participant.completed', role, loopId);
     } catch (error) {
       if (finished) return;
       failures.set(
@@ -230,9 +153,6 @@ export async function runProofGate(
         role,
         loopIds[role] === 'missing' ? undefined : loopIds[role],
       );
-    } finally {
-      if (loopId) loops.delete(loopId);
-      if (agentId) agents.delete(agentId);
     }
   };
 
